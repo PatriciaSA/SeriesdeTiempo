@@ -1,0 +1,238 @@
+---
+title: "Series de tiempo"
+output: pdf_document
+date: "2025-05-13"
+---
+Tutorial adaptado de:
+
+https://cdr-book.github.io/cap-series-temp.html
+https://otexts.com/fpp2/arima-r.html
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Cargar las librerias a utilizar
+```{r}
+library(pacman)
+p_load(tseries, astsa, forecast, lubridate, foreign, quantmod, ggplot2,CDR,fpp2,fable,feasts)
+#install.packages("remotes")
+#install.packages("CDR")
+#remotes::install_github("cdr-book/CDR")
+```
+La lista de todos los conjuntos de datos puede obtenerse haciendo data().
+library("CDR")
+data(package = "CDR")
+
+
+Cargar la base de datos. Indice Nacional de Precios al consumidor de España www.ine.es
+
+*Definición*
+El índice de precios al consumo (IPC) es un indicador que mide la variación de los precios de una cesta de bienes y servicios en un lugar concreto durante un determinado periodo de tiempo. 
+
+Este índice se utiliza para medir el impacto de las variaciones en los precios en el aumento de coste de vida. Para ello selecciona productos concretos, que se asemejan al consumo de una familia, como pueden ser determinados comestibles, calzado y textil, carburantes, transportes y otros servicios. Una vez recopilada la información realiza un seguimiento de sus precios durante un tiempo delimitado y concreto.
+
+Son productos que se adquieren de manera habitual y que suponen el principal desembolso de las familias en su consumo. Así pues, el IPC mide los cambios en los precios de esta cesta cerrada de productos y servicios. 
+
+_Steven Jorge Pedrosa , 15 de diciembre, 2015_
+_Índice de precios al consumo (IPC). Economipedia.com_ 
+```{r}
+ipc <-ipc
+```
+
+Series mensuales
+```{r}
+ipc_ts <- ts(ipc$ipc, start = c(2002, 1), end = c(2022, 3), frequency = 12)
+#View(ipc_ts)
+```
+
+
+Veamos la representación gráfica de la serie, queremos ver si es estacionaria, es decir, que no deambula ni tiene tendencia creciente o decreciente. 
+```{r}
+ipc$Time <- as.Date(ipc$Time)
+ggplot(
+  data = ipc,
+  aes(x = Time, y = ipc)
+) +
+  theme(
+    axis.title.x = element_text(size = 15),
+    axis.title.y = element_text(size = 15)
+  ) +
+  geom_line(colour = "blue")
+```
+
+Queremos transformarla a estacionaria para poder hacer el modelo ARIMA
+ La descomposición aditiva o multiplicativa en (i) tendencia, (ii) componente estacional, (iii) componente cíclico y (iv) componente irregular de la serie del IPC, así como su representación gráfica, también puede ayudar a determinar si la serie es estacionaria o no. El código para la descomposición aditiva de la serie es el siguiente:
+```{r}
+componentes_ts <- decompose(ipc_ts)
+componentes_ts
+autoplot(componentes_ts$trend)
+autoplot(componentes_ts)
+```
+
+
+se aprecia que la serie tiene tendencia y componente estacional (mensual). Por lo tanto, no es estacionaria en media, es decir, la media es distinta para diferentes meses y años; tampoco lo es en varianza, ya que la dispersión respecto de la media cambia a lo largo del tiempo.
+
+Si una serie no es estacionaria ni en media ni en varianza es necesario empezar corrigiendo la no estacionariedad en varianza y, posteriormente, la no estacionariedad en media.
+
+Las transformaciones de Box-Cox son las más utilizadas para corregir el problema de no estacionariedad en varianza. 
+```{r}
+logipc <- log10(ipc_ts)
+ts_logipc <- data.frame(value = logipc, Time = time(logipc))
+ggplot(
+  data = ts_logipc,
+  aes(x = Time, y = logipc)
+) +
+  theme(
+    axis.title.x = element_text(size = 15),
+    axis.title.y = element_text(size = 15)
+  ) +
+  geom_line(colour = "red")
+```
+Mejoramos el gráfico al hacer más precisos sus ejes
+```{r}
+ggplot(data = ts_logipc, aes(x = Time, y = value)) +
+  geom_line(colour = "blue") +
+  scale_x_continuous(
+    breaks = seq(floor(min(ts_logipc$Time)), ceiling(max(ts_logipc$Time)), by = 1),  # 1 año de separación
+    labels = function(x) floor(x)  # Mostrar solo el año (sin decimales)
+  ) +
+  labs(x = "Año", y = "log10(IPC)") +
+  theme(
+    axis.title.x = element_text(size = 15),
+    axis.title.y = element_text(size = 15),
+    axis.text.x = element_text(angle = 45, hjust = 1)  # Rotar etiquetas si es necesario
+  )
+```
+
+Corregido el problema de la no estacionariedad en varianza,  se aprecia que sigue sin ser estacionaria, ya que al tener estacionalidad y tendencia creciente no es estacionaria en media. Para conseguir que la serie sea estacionaria es necesario corregir tanto su tendencia como su estacionalidad.
+```{r}
+dlogipc <- diff(logipc, differences = 1)#Calcular la diferencia entre observaciones consecutivas, con el 1 se calcula la primer diferencia, es decir la diferencia entre cada valor y su valor anterior X_t - X_(t-1)
+ts_dlogipc <- data.frame(value = dlogipc, Time = time(dlogipc))
+ggplot(
+  data = ts_dlogipc,
+  aes(x = Time, y = dlogipc)
+) +
+  theme(
+    axis.title.x = element_text(size = 12),
+    axis.title.y = element_text(size = 12)
+  ) +
+  geom_line(colour = "blue")
+```
+
+Corregida la tendencia, a continuación se corrige su estacionalidad. Para ello, sobre la diferencia regular del logaritmo del IPC, se calculará una diferencia estacional mensual (d12dlogipct)=log(ipct)−log(ipct−12). El código para calcular esta diferencia estacional y su representación gráfica  es:
+```{r}
+d12dlogipc <- diff(dlogipc, 12)
+ts_d12dlogipc <- data.frame(value = d12dlogipc, Time = time(d12dlogipc))
+
+ggplot(
+  data = ts_d12dlogipc,
+  aes(x = Time, y = d12dlogipc)
+) +
+  theme(
+    axis.title.x = element_text(size = 15),
+    axis.title.y = element_text(size = 15)
+  ) +
+  geom_line(colour = "blue")
+
+```
+
+**El modelo**, la ACF y la PACF muestrales son muy útiles para identificar el modelo ARIMA más adecuado, así como su correspondiente orden en el período muestral estudiado.El número de rezagos (lags) se establece en 40 para, así, incluir al menos 3 rezagos estacionales (12, 24 y 36)
+
+```{r}
+acf(ts(d12dlogipc, frequency = 1), lag.max = 40, main = "ACF de IPC")
+```
+
+
+```{r}
+pacf(ts(d12dlogipc, frequency = 1), lag.max = 40, main = "")
+```
+Estimación del modelo
+```{r}
+modelo<-auto.arima(d12dlogipc)
+
+modelo
+```
+
+Interpretación detallada de los resultados del modelo ARIMA:
+
+## Especificación del Modelo
+- **Serie**: `d12dlogipc` (probablemente diferencias logarítmicas a 12 meses del IPC)
+- **Modelo**: `ARIMA(1,0,0)(1,0,0)[12]` con media no cero
+- **Estructura**: 
+  - Componente no estacional: AR(1)
+  - Componente estacional: AR(1) con período 12
+  - No hay diferenciación (d=0, D=0)
+  - No hay componentes de media móvil
+
+## Interpretación de Coeficientes
+
+### **AR1 (0.4372)**
+- **Significado**: El valor actual depende positivamente del valor anterior
+- **Interpretación**: Un aumento de 1 unidad en el periodo t-1 genera un aumento de 0.4372 unidades en el periodo t
+- **Significancia**: Muy significativo (coeficiente >> error estándar)
+
+### **SAR1 (-0.4208)**
+- **Significado**: El valor actual depende negativamente del valor de hace 12 periodos
+- **Interpretación**: Un aumento de 1 unidad hace 12 meses genera una disminución de 0.4208 unidades en el mes actual
+- **Significancia**: Muy significativo
+
+### **Mean (1e-04)**
+- **Interpretación**: Tendencia media mensual muy pequeña (0.01%)
+- **Observación**: No muy significativa (coeficiente ≈ error estándar)
+
+## Métricas de Ajuste
+
+### **sigma² = 2.729e-06**
+- Varianza residual muy pequeña, indicando buen ajuste
+
+### **Log Likelihood = 1147.2**
+- Valor alto sugiere buen ajuste del modelo
+
+### **Criterios de Información**
+- **AIC = -2286.4**
+- **AICc = -2286.23** 
+- **BIC = -2272.65**
+- Valores bajos indican buen equilibrio entre ajuste y parsimonia
+
+
+
+El modelo sugiere que:
+1. **Existe memoria a corto plazo** (dependencia del mes anterior)
+2. **Hay un patrón estacional anual** con efecto negativo
+3. **La tendencia de crecimiento es casi nula**
+4. **El modelo ajusta bien** los datos (residuales pequeños)
+
+##Diagnostico del modelo.
+Uno de los supuestos de la modelización ARIMA es que el error del modelo (o perturbación aleatoria) tiene que ser ruido blanco. Como los errores no son observables, las comprobaciones se llevan a cabo sobre los residuos (diferencia entre los valores reales y los predichos por el modelo). Existen varias formas de comprobar si los residuos son ruido blanco o no. Entre ellas, las más utilizadas son: el gráfico de la serie original de residuos, la ACF y la PACF estimadas y el contraste de Portmanteau (planteado inicialmente por Box-Pierce y actualizado posteriormente por Ljung-Box).
+
+En primer lugar, de forma intuitiva, el gráfico de los residuos puede mostrar si la media es constante e igual a cero y si su varianza también es constante. Además, puede reflejar si existen valores atípicos u outliers (se consideran como tales aquellos que superen tres veces su desviación típica).
+```{r}
+checkresiduals(modelo)
+```
+Los correlogramas obtenidos indican que no hay coeficientes de correlación estadísticamente significativos (ya que se encuentran dentro de los intervalos de confianza) y, por lo tanto, los residuos son ruido blanco.
+
+También se puede utilizar el contraste de Portmanteau (Ljung-Box) para comprobar si los residuos están incorrelacionados y se comportan como un ruido blanco o no. En este contraste global de significación, la hipótesis nula que se plantea, en el caso del IPC, es que los primeros 40 coeficientes de correlación son cero frente a la hipótesis alternativa de que no lo son. Para un nivel de significación del 5%, la evidencia empírica no es suficiente para rechazar H0, ya que el p–valor correspondiente al estadístico del contraste (Chi-cuadrado) es 0,5448, mayor que el nivel de significación del 5% y, por lo tanto, se concluye que los residuos están incorrelacionados. El código R para llevar a cabo el test de Box-Ljung es:
+```{r}
+residuos<-residuals(modelo)
+Box.test(residuos, type = "Ljung-Box")
+
+```
+
+
+
+
+*Predicción*
+Las predicciones que se obtienen pueden ser de dos tipos: puntuales o por intervalos. Las predicciones puntuales para un horizonte temporal h se obtienen calculando el valor esperado de la variable dependiente en T+h ((YT+h)) condicionado al conjunto de información disponible hasta el momento actual (T). Para obtener las predicciones por intervalos es necesario sumar y restar a la predicción puntual la desviación típica del error de predicción multiplicada por el valor crítico tabulado para el nivel de confianza fijado.
+```{r}
+forecast(modelo, h = 12)
+predicciones <- forecast(modelo, h = 12)
+
+autoplot(predicciones) +
+  ggtitle("Pronóstico de Inflación - Próximos 12 Meses") +
+  xlab("Año") + ylab("Tasa de Inflación (%)") +
+  theme_minimal()
+```
+
+
